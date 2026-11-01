@@ -1,0 +1,68 @@
+# Report template. Each section is filled from the SAP (text retrieval) and the
+# clinical table outputs (matched by number glob or title keyword).
+title: "Clinical Study Report: {study_title}"
+
+# Extracted from the PDFs by the LLM and used in titles / the title page.
+fields:
+  study_title: "Full study title"
+  protocol_number: "Protocol / study number"
+  sponsor: "Sponsor name"
+  study_drug: "Investigational product name"
+  indication: "Disease or indication studied"
+
+title_page:
+  - "Protocol Number: {protocol_number}"
+  - "Sponsor: {sponsor}"
+  - "Investigational Product: {study_drug}"
+  - "Indication: {indication}"
+
+sections:
+  - title: "1. Study Objectives and Design"
+    instruction: >
+      Summarise the study objectives, endpoints and design (randomisation, blinding,
+      treatment arms, duration) as described in the SAP.
+    sap_keywords: [objective, endpoint, design, randomi, blind, treatment arm, duration]
+    tables: []
+
+  - title: "2. Statistical Methods"
+    instruction: >
+      Describe the planned statistical methods: analysis populations, primary and key
+      secondary analyses, handling of missing data, multiplicity and significance level.
+    sap_keywords: [analysis set, population, model, anova, mmrm, cox, missing, multiplicity, alpha, significance]
+    tables: []
+
+  - title: "3. Subject Disposition and Demographics"
+    instruction: >
+      Report subject disposition and baseline demographic characteristics by treatment
+      group. Cite table numbers for every statistic.
+    sap_keywords: [disposition, demographic, baseline]
+    tables: ["14.1.*"]
+    table_keywords: [disposition, demograph, baseline]
+    embed_tables: true
+
+  - title: "4. Efficacy Results"
+    instruction: >
+      Present the primary and secondary efficacy results by treatment group, including
+      point estimates, confidence intervals and p-values exactly as shown in the tables.
+      State whether the primary endpoint objective was met.
+    sap_keywords: [primary endpoint, secondary endpoint, efficacy, change from baseline, hazard ratio]
+    tables: ["14.2.*"]
+    table_keywords: [efficacy, primary, secondary, change from baseline]
+    embed_tables: true
+
+  - title: "5. Safety Results"
+    instruction: >
+      Summarise adverse events (overall, related, serious, leading to discontinuation,
+      deaths) and notable laboratory or vital sign findings by treatment group.
+    sap_keywords: [safety, adverse event, teae, laboratory, vital sign]
+    tables: ["14.3.*"]
+    table_keywords: [adverse, safety, laboratory, vital]
+    embed_tables: true
+
+  - title: "6. Conclusions"
+    instruction: >
+      Provide a brief, factual conclusion on efficacy and safety based only on the
+      results presented. Do not make claims beyond the data.
+    sap_keywords: [primary endpoint, safety, efficacy]
+    tables: ["14.2.*", "14.3.*"]
+    embed_tables: false

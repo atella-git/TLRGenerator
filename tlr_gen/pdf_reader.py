@@ -1,0 +1,90 @@
+"""Extract text chunks from a SAP PDF and individual outputs from a clinical table PDF."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pdfplumber
+
+TITLE_RE = re.compile(r"^\s*(Table|Listing|Figure)\s+(\d+(?:\.\d+)*)\b[:.\s-]*(.*)$", re.I)
+HEADING_RE = re.compile(r"^\s*\d+(\.\d+)*\.?\s+[A-Z]")
+
+
+@dataclass
+class TextChunk:
+    source: str
+    page: int
+    text: str
+
+
+@dataclass
+class TableOutput:
+    number: str
+    kind: str
+    title: str
+    source: str
+    pages: list[int] = field(default_factory=list)
+    text: str = ""
+    rows: list[list[str]] = field(default_factory=list)
+
+
+def read_sap(path: str | Path, max_chars: int = 1500) -> list[TextChunk]:
+    """Split the SAP into page-tagged chunks, starting a new chunk at numbered headings."""
+    chunks: list[TextChunk] = []
+    name = Path(path).name
+    with pdfplumber.open(path) as pdf:
+        for page_no, page in enumerate(pdf.pages, 1):
+            buf: list[str] = []
+            size = 0
+            for line in (page.extract_text() or "").splitlines():
+                if not line.strip():
+                    continue
+                starts_section = HEADING_RE.match(line) and size > 300
+                if buf and (size + len(line) > max_chars or starts_section):
+                    chunks.append(TextChunk(name, page_no, "\n".join(buf)))
+                    buf, size = [], 0
+                buf.append(line)
+                size += len(line) + 1
+            if buf:
+                chunks.append(TextChunk(name, page_no, "\n".join(buf)))
+    return chunks
+
+
+def read_tables(path: str | Path) -> list[TableOutput]:
+    """Split a table PDF into outputs (one per 'Table x.y.z' title, merging continued pages)."""
+    outputs: list[TableOutput] = []
+    current: TableOutput | None = None
+    stem = Path(path).stem
+    with pdfplumber.open(path) as pdf:
+        for page_no, page in enumerate(pdf.pages, 1):
+            text = page.extract_text() or ""
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            head_idx = next((i for i, ln in enumerate(lines[:8]) if TITLE_RE.match(ln)), None)
+            head = TITLE_RE.match(lines[head_idx]) if head_idx is not None else None
+            continued = "continued" in " ".join(lines[:8]).lower()
+            rows = [
+                [(c or "").replace("\n", " ").strip() for c in row]
+                for tbl in page.extract_tables()
+                for row in tbl
+                if any(c and c.strip() for c in row)
+            ]
+
+            if head and not (continued and current and current.number == head.group(2)):
+                title = head.group(3).strip()
+                if not title and head_idx + 1 < len(lines):
+                    title = lines[head_idx + 1].strip()
+                current = TableOutput(
+                    number=head.group(2), kind=head.group(1).title(), title=title, source=Path(path).name
+                )
+                outputs.append(current)
+            elif current is None:
+                current = TableOutput(number=f"{stem}-p{page_no}", kind="Table", title=stem, source=Path(path).name)
+                outputs.append(current)
+
+            if current.rows and rows and rows[0] == current.rows[0]:
+                rows = rows[1:]  # repeated header on continuation page
+            current.pages.append(page_no)
+            current.text += ("\n" if current.text else "") + text
+            current.rows.extend(rows)
+    return outputs
