@@ -1,7 +1,7 @@
 """Generate a clinical study report from a SAP PDF and clinical table PDFs.
 
 Usage (from the tlr_generator folder):
-    set OPENAI_API_KEY=...        (or AZURE_OPENAI_ENDPOINT / _API_KEY / _DEPLOYMENT)
+    set ANTHROPIC_API_KEY=...
     python -m tlr_gen.cli --sap sap.pdf --tables tables.pdf --out report.rtf
     python -m tlr_gen.cli --sap sap.pdf --tables t1.pdf t2.pdf --out report.pdf --dry-run
 """
@@ -11,6 +11,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from .generator import build_report, load_template
 from .llm import LLM
 from .pdf_reader import read_sap, read_tables
@@ -18,6 +20,7 @@ from .rag import Embedder, RagStore
 from .writers import write_docx, write_pdf, write_rtf
 
 WRITERS = {".rtf": write_rtf, ".pdf": write_pdf, ".docx": write_docx}
+load_dotenv(Path(__file__).parent.parent / ".env")
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -25,7 +28,7 @@ def main() -> int:
     ap.add_argument("--tables", required=True, nargs="+", help="Clinical table output PDF(s)")
     ap.add_argument("--template", default=str(Path(__file__).parent.parent / "template.yaml"))
     ap.add_argument("--out", required=True, help="Output file; .rtf, .docx or .pdf decides the format")
-    ap.add_argument("--model", help="Model or deployment name override")
+    ap.add_argument("--model", help="Anthropic model name override")
     ap.add_argument("--dry-run", action="store_true", help="Skip LLM calls; test parsing and layout only")
     ap.add_argument("--no-rag", action="store_true", help="Use keyword retrieval instead of ChromaDB")
     ap.add_argument("--embedding", choices=["auto", "openai", "local"], default="auto")
