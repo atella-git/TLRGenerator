@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 from .generator import build_report, load_template
 from .llm import LLM
-from .pdf_reader import read_sap, read_tables
+from .pdf_reader import StudyMismatch, read_sap, read_tables, resolve_study
 from .rag import Embedder, RagStore
 from .writers import write_docx, write_pdf, write_rtf
 
@@ -32,6 +32,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="Skip LLM calls; test parsing and layout only")
     ap.add_argument("--no-rag", action="store_true", help="Use keyword retrieval instead of ChromaDB")
     ap.add_argument("--embedding", choices=["auto", "openai", "local"], default="auto")
+    ap.add_argument("--study-id", default="", help="Study/protocol ID; default is detected from the SAP")
     ap.add_argument("--chroma-dir", default=str(Path(__file__).parent.parent / ".chroma"))
     args = ap.parse_args()
 
@@ -41,13 +42,17 @@ def main() -> int:
 
     sap = read_sap(args.sap)
     tables = [t for f in args.tables for t in read_tables(f)]
-    print(f"SAP chunks: {len(sap)} | table outputs: {len(tables)}")
+    try:
+        study, study_warnings = resolve_study(args.study_id, sap, tables)
+    except StudyMismatch as exc:
+        ap.error(str(exc))
+    print(f"Study: {study} | SAP chunks: {len(sap)} | table outputs: {len(tables)}")
     for t in tables:
         print(f"  {t.kind} {t.number}: {t.title} (pages {t.pages})")
 
     store = None
     if not args.no_rag:
-        store = RagStore(args.chroma_dir, Embedder(args.embedding))
+        store = RagStore(args.chroma_dir, Embedder(args.embedding), study)
         store.index_sap(sap)
         store.index_tables(tables)
         for name, count in store.describe():
@@ -56,7 +61,7 @@ def main() -> int:
     blocks, warnings = build_report(load_template(args.template), sap, tables, LLM(args.model, args.dry_run), store)
     WRITERS[ext](blocks, args.out)
 
-    for w in warnings:
+    for w in study_warnings + warnings:
         print(f"WARNING - verify: {w}", file=sys.stderr)
     print(f"Report written to {args.out}")
     return 0

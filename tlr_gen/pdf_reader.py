@@ -9,6 +9,8 @@ import pdfplumber
 
 TITLE_RE = re.compile(r"^\s*(Table|Listing|Figure)\s+(\d+(?:\.\d+)*)\b[:.\s-]*(.*)$", re.I)
 HEADING_RE = re.compile(r"^\s*\d+(\.\d+)*\.?\s+[A-Z]")
+# Requires a digit in the ID so "Study: Placebo" is not mistaken for one.
+STUDY_RE = re.compile(r"\b(?:Protocol|Study)\s*(?:Number|No\.?|ID|Identifier)?\s*[:#]\s*((?=[\w./-]*\d)[A-Za-z0-9][\w./-]{1,30})", re.I)
 
 
 @dataclass
@@ -27,6 +29,41 @@ class TableOutput:
     pages: list[int] = field(default_factory=list)
     text: str = ""
     rows: list[list[str]] = field(default_factory=list)
+
+
+class StudyMismatch(ValueError):
+    """The SAP, the tables and/or the entered study ID refer to different studies."""
+
+
+def find_study_ids(text: str) -> list[str]:
+    return list(dict.fromkeys(m.group(1).rstrip(".,;/-") for m in STUDY_RE.finditer(text)))
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def resolve_study(entered: str, sap: list[TextChunk], tables: list[TableOutput]) -> tuple[str, list[str]]:
+    """Pick the study ID (entered, else detected in the SAP) and verify the tables belong to it.
+
+    Raises StudyMismatch on a definite conflict; other doubts come back as warnings."""
+    warnings: list[str] = []
+    sap_ids = find_study_ids("\n".join(c.text for c in sap[:8]))
+    entered = entered.strip()
+    study = entered or (sap_ids[0] if sap_ids else "")
+    if not study:
+        study = Path(sap[0].source).stem if sap else "unknown"
+        warnings.append(f"No study ID found in the SAP; using '{study}'. Enter a Study ID to be sure retrieval is scoped correctly.")
+    elif entered and sap_ids and _norm(entered) not in map(_norm, sap_ids):
+        raise StudyMismatch(f"Study ID '{entered}' does not match the SAP, which says {', '.join(sap_ids)}.")
+
+    table_text = "\n".join(t.text for t in tables)
+    table_ids = find_study_ids(table_text)
+    if table_ids and _norm(study) not in map(_norm, table_ids):
+        raise StudyMismatch(f"Study '{study}' (SAP) does not match the table outputs, which say {', '.join(table_ids)}.")
+    if not table_ids and _norm(study) not in _norm(table_text):
+        warnings.append(f"Could not confirm that the table outputs belong to study '{study}'.")
+    return study, warnings
 
 
 def read_sap(path: str | Path, max_chars: int = 1500) -> list[TextChunk]:

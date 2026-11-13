@@ -12,8 +12,8 @@ from dotenv import load_dotenv
 from tlr_gen.assistant import revise
 from tlr_gen.generator import build_report, load_template
 from tlr_gen.llm import LLM
-from tlr_gen.pdf_reader import read_sap, read_tables
-from tlr_gen.rag import Embedder, RagStore
+from tlr_gen.pdf_reader import read_sap, read_tables, resolve_study
+from tlr_gen.rag import Embedder, RagStore, list_studies
 from tlr_gen.writers import write_docx, write_pdf, write_rtf
 
 ROOT = Path(__file__).parent
@@ -46,11 +46,28 @@ with st.sidebar:
     template_file = st.file_uploader("Custom template (YAML)", type=["yaml", "yml"])
 
     st.header("Inputs")
+    stored: dict[str, str] = {}
+    if use_rag:
+        try:
+            stored = list_studies(CHROMA_DIR / embedding, embedding)
+        except Exception as exc:
+            st.warning(f"Could not read the ChromaDB index: {exc}")
+    reuse = st.selectbox(
+        "Reuse indexed study", list(stored), index=None, format_func=stored.get,
+        placeholder="None - use the files below", disabled=not stored,
+        help="Generate from a study already stored in ChromaDB (newest SAP and tables), without uploading PDFs.",
+    )
+    study_in = st.text_input(
+        "Study ID", placeholder="Auto-detected from the SAP", disabled=bool(reuse),
+        help="Scopes retrieval to this study and is checked against the SAP and table PDFs.",
+    )
     SAMPLES_OK = SAMPLE_SAP.exists() and SAMPLE_TABLES.exists()
-    use_samples = st.checkbox("Use sample input files", value=SAMPLES_OK)
-    sap_up = st.file_uploader("Statistical Analysis Plan (PDF)", type="pdf", disabled=use_samples)
-    tables_up = st.file_uploader("Clinical table outputs (PDF)", type="pdf", accept_multiple_files=True, disabled=use_samples)
-    if use_samples and not SAMPLES_OK:
+    use_samples = st.checkbox("Use sample input files", value=SAMPLES_OK, disabled=bool(reuse))
+    sap_up = st.file_uploader("Statistical Analysis Plan (PDF)", type="pdf", disabled=use_samples or bool(reuse))
+    tables_up = st.file_uploader(
+        "Clinical table outputs (PDF)", type="pdf", accept_multiple_files=True, disabled=use_samples or bool(reuse)
+    )
+    if use_samples and not SAMPLES_OK and not reuse:
         st.warning("Sample files not found. Run `python make_samples.py` first.")
 
 
@@ -84,11 +101,6 @@ def render(blocks, fmt: str) -> bytes:
 def generate() -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        if use_samples:
-            sap_path, table_paths = SAMPLE_SAP, [SAMPLE_TABLES]
-        else:
-            sap_path, table_paths = _save(sap_up, tmp_dir), [_save(t, tmp_dir) for t in tables_up]
-
         if template_file:
             tpl_path = tmp_dir / "template.yaml"
             tpl_path.write_bytes(template_file.getvalue())
@@ -97,14 +109,25 @@ def generate() -> dict:
 
         _set_key()
 
-        sap = read_sap(sap_path)
-        tables = [t for p in table_paths for t in read_tables(p)]
-        store = None
-        if use_rag:
-            # Separate index per embedding type; vector dimensions differ between models.
-            store = RagStore(CHROMA_DIR / embedding, Embedder(embedding))
-            store.index_sap(sap)
-            store.index_tables(tables)
+        study_warnings: list[str] = []
+        if reuse:
+            study = reuse
+            store = RagStore(CHROMA_DIR / embedding, Embedder(embedding), study)
+            sap, tables = store.load_study()
+        else:
+            if use_samples:
+                sap_path, table_paths = SAMPLE_SAP, [SAMPLE_TABLES]
+            else:
+                sap_path, table_paths = _save(sap_up, tmp_dir), [_save(t, tmp_dir) for t in tables_up]
+            sap = read_sap(sap_path)
+            tables = [t for p in table_paths for t in read_tables(p)]
+            study, study_warnings = resolve_study(study_in, sap, tables)
+            store = None
+            if use_rag:
+                # Separate index per embedding type; vector dimensions differ between models.
+                store = RagStore(CHROMA_DIR / embedding, Embedder(embedding), study)
+                store.index_sap(sap)
+                store.index_tables(tables)
         blocks, warnings = build_report(load_template(str(tpl_path)), sap, tables, LLM(model or None, dry_run), store)
 
         # Source excerpts the assistant may draw on when revising.
@@ -116,14 +139,15 @@ def generate() -> dict:
             "history": [],
             "chat": [],
             "sources": sources,
-            "warnings": warnings,
+            "study": study,
+            "warnings": study_warnings + warnings,
             "tables": [(t.kind, t.number, t.title, ", ".join(map(str, t.pages))) for t in tables],
             "sap_chunks": len(sap),
             "index": store.describe() if store else [],
         }
 
 
-ready = bool((use_samples and SAMPLES_OK) or (not use_samples and sap_up and tables_up))
+ready = bool(reuse or (use_samples and SAMPLES_OK) or (not use_samples and sap_up and tables_up))
 if st.sidebar.button("Generate report", type="primary", disabled=not ready, use_container_width=True):
     try:
         with st.spinner("Reading PDFs and drafting sections..."):
@@ -138,7 +162,7 @@ if not res:
 if res:
     with st.sidebar:
         st.divider()
-        st.success(f"Report ready ({res['sap_chunks']} SAP chunks, {len(res['tables'])} table outputs).")
+        st.success(f"Report ready for study {res['study']} ({res['sap_chunks']} SAP chunks, {len(res['tables'])} table outputs).")
         st.download_button(
             f"Download csr_report.{res['fmt']}", render(res["blocks"], res["fmt"]), f"csr_report.{res['fmt']}", MIME[res["fmt"]],
             use_container_width=True,
