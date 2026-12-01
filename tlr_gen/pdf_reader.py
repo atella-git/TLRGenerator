@@ -93,6 +93,32 @@ def read_tables(path: str | Path) -> list[TableOutput]:
     outputs: list[TableOutput] = []
     current: TableOutput | None = None
     stem = Path(path).stem
+
+    def merge_stacked_headers(rows: list[list[str]]) -> list[list[str]]:
+        if len(rows) < 2:
+            return rows
+        depth = 0
+        for row in rows:
+            lead = row[0].strip() if row else ""
+            if lead:
+                break
+            depth += 1
+        if depth < 2:
+            return rows
+
+        width = max(len(r) for r in rows)
+        merged: list[str] = []
+        for col in range(width):
+            parts = []
+            for row in rows[:depth]:
+                cell = row[col].strip() if col < len(row) else ""
+                if cell:
+                    parts.append(cell)
+            joined = " ".join(parts)
+            joined = re.sub(r"\s+(\(N\s*=\s*[^)]+\))\s*$", r"\n\1", joined, flags=re.I)
+            merged.append(joined)
+        return [merged] + rows[depth:]
+
     with pdfplumber.open(path) as pdf:
         for page_no, page in enumerate(pdf.pages, 1):
             text = page.extract_text() or ""
@@ -106,6 +132,7 @@ def read_tables(path: str | Path) -> list[TableOutput]:
                 for row in tbl
                 if any(c and c.strip() for c in row)
             ]
+            rows = merge_stacked_headers(rows)
 
             if head and not (continued and current and current.number == head.group(2)):
                 title = head.group(3).strip()

@@ -42,7 +42,8 @@ def _rtf_table(rows: list[list[str]]) -> str:
         row = row + [""] * (ncols - len(row))
         head = "\\trhdr" if i == 0 else ""
         bold = "\\b " if i == 0 else ""
-        body = "".join(f"\\pard\\intbl\\f0\\fs16 {bold}{_rtf(c)}\\b0\\cell" for c in row)
+        align = "\\qc " if i == 0 else ""
+        body = "".join(f"\\pard\\intbl{align}\\f0\\fs16 {bold}{_rtf(c)}\\b0\\cell" for c in row)
         out.append(f"\\trowd\\trgaph60{head}{cells}{body}\\row\n")
     return "".join(out) + "\\pard\\sa120\\par\n"
 
@@ -114,6 +115,7 @@ def write_docx(blocks: list[Block], path: str) -> None:
                     run = cell.paragraphs[0].add_run(row[j] if j < len(row) else "")
                     run.font.size = Pt(8)
                     run.bold = i == 0
+                    cell.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER if i == 0 else WD_ALIGN_PARAGRAPH.LEFT
             header = table.rows[0]._tr.get_or_add_trPr()
             header.append(OxmlElement("w:tblHeader"))
             doc.add_paragraph()
@@ -141,6 +143,7 @@ def write_pdf(blocks: list[Block], path: str) -> None:
         "p": ParagraphStyle("p", parent=ss["BodyText"], alignment=TA_JUSTIFY, spaceAfter=8),
         "caption": ParagraphStyle("c", parent=ss["Heading4"], spaceBefore=10, keepWithNext=True),
         "cell": ParagraphStyle("cell", parent=ss["BodyText"], fontSize=7, leading=8.5),
+        "cell_head": ParagraphStyle("cell_head", parent=ss["BodyText"], fontSize=7, leading=8.5, alignment=TA_CENTER),
         "pre": ParagraphStyle("pre", parent=ss["Code"], fontSize=6, leading=7),
     }
 
@@ -156,7 +159,12 @@ def write_pdf(blocks: list[Block], path: str) -> None:
             story.append(Paragraph(escape(b.text).replace("\n", "<br/>"), styles["p"]))
         elif b.kind == "table" and b.rows:
             ncols = max(len(r) for r in b.rows)
-            data = [[Paragraph(escape(c), styles["cell"]) for c in r + [""] * (ncols - len(r))] for r in b.rows]
+            data = []
+            for i, r in enumerate(b.rows):
+                style = styles["cell_head"] if i == 0 else styles["cell"]
+                data.append([
+                    Paragraph(escape(c).replace("\n", "<br/>"), style) for c in r + [""] * (ncols - len(r))
+                ])
             first = 6.5 * inch * 0.3
             rest = (6.5 * inch - first) / (ncols - 1) if ncols > 1 else 0
             tbl = Table(data, colWidths=[first] + [rest] * (ncols - 1) if ncols > 1 else None, repeatRows=1)

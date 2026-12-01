@@ -16,6 +16,14 @@ MAX_TABLE_CHARS = 8000
 MAX_CONTEXT_TABLE_CHARS = 24000
 SAP_TOP_K = 6
 TABLE_TOP_K = 2
+TITLE_SMALL_WORDS = {
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "nor", "of", "on", "or", "per", "the", "to", "vs", "via", "with",
+}
+TITLE_ACRONYMS = {
+    "ADC", "AE", "AESI", "ALK", "ATA", "BRAF", "CD30", "CD8", "CPS", "CR", "CSR", "CT", "CTCAE", "DOR", "ECOG", "EGFR", "EORTC",
+    "EQ-5D-5L", "FAS", "HNSCC", "IDOR", "IPFS", "IRECIST", "MDSC", "MMAE", "MRI", "NCI", "NSCLC", "ORR", "OS", "PD", "PD-1", "PD-L1",
+    "PFS", "PK", "PR", "QLQ", "RECIST", "ROS1", "SAE", "SAP", "SD", "TEAE", "TLF", "TLFS", "TPS", "VAS", "WHO",
+}
 
 SYSTEM = (
     "You are a regulatory medical writer drafting a Clinical Study Report from a Statistical "
@@ -63,12 +71,57 @@ def _fmt(template: str, values: dict) -> str:
     return template.format_map(defaultdict(lambda: "[TBD]", values))
 
 
+def _normalize_ws(text: str) -> str:
+    s = re.sub(r"\s+", " ", text).strip()
+    s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+    s = re.sub(r"([(/-])\s+", r"\1", s)
+    s = re.sub(r"\s+([)/-])", r"\1", s)
+    return s
+
+
+def _title_word(word: str, is_first: bool, is_after_colon: bool) -> str:
+    m = re.match(r"^([^A-Za-z0-9]*)(.*?)([^A-Za-z0-9]*)$", word)
+    if not m:
+        return word
+    lead, core, trail = m.groups()
+    if not core:
+        return word
+    upper = core.upper()
+    if upper in TITLE_ACRONYMS or any(ch.isdigit() for ch in core):
+        out = upper
+    elif core.lower() in TITLE_SMALL_WORDS and not is_first and not is_after_colon:
+        out = core.lower()
+    else:
+        out = core[0].upper() + core[1:].lower()
+    return f"{lead}{out}{trail}"
+
+
+def _polish_study_title(text: str) -> str:
+    s = _normalize_ws(text).strip(" .")
+    if not s or s in {"[TBD]", MISSING}:
+        return s
+    words = s.split(" ")
+    out: list[str] = []
+    for i, w in enumerate(words):
+        prev = out[-1] if out else ""
+        out.append(_title_word(w, is_first=(i == 0), is_after_colon=prev.endswith(":")))
+    return " ".join(out)
+
+
 def extract_fields(llm: LLM, fields: dict, sap: list[TextChunk], tables: list[TableOutput]) -> dict:
     context = "\n\n".join(c.text for c in sap[:3]) + "\n\n" + "\n".join(f"{t.kind} {t.number} {t.title}" for t in tables[:10])
     spec = "\n".join(f"- {k}: {v}" for k, v in fields.items())
     user = f"Return a JSON object with these keys (null if not found):\n{spec}\n\nSOURCE:\n{context}"
     data = llm.complete_json(SYSTEM, user)
-    return {k: (data.get(k) or "[TBD]") for k in fields}
+    values = {}
+    for k in fields:
+        value = str(data.get(k) or "[TBD]").strip()
+        if k == "study_title":
+            value = _polish_study_title(value)
+        else:
+            value = _normalize_ws(value)
+        values[k] = value
+    return values
 
 
 def build_report(template: dict, sap: list[TextChunk], tables: list[TableOutput], llm: LLM, store=None):

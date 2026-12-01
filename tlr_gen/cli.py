@@ -1,7 +1,6 @@
 """Generate a clinical study report from a SAP PDF and clinical table PDFs.
 
-Usage (from the tlr_generator folder):
-    set ANTHROPIC_API_KEY=...
+Usage (from the project folder, with GenAI gateway settings in .env):
     python -m tlr_gen.cli --sap sap.pdf --tables tables.pdf --out report.rtf
     python -m tlr_gen.cli --sap sap.pdf --tables t1.pdf t2.pdf --out report.pdf --dry-run
 """
@@ -28,7 +27,7 @@ def main() -> int:
     ap.add_argument("--tables", required=True, nargs="+", help="Clinical table output PDF(s)")
     ap.add_argument("--template", default=str(Path(__file__).parent.parent / "template.yaml"))
     ap.add_argument("--out", required=True, help="Output file; .rtf, .docx or .pdf decides the format")
-    ap.add_argument("--model", help="Anthropic model name override")
+    ap.add_argument("--model", help="GenAI model ID override (defaults to GENAI_MODEL)")
     ap.add_argument("--dry-run", action="store_true", help="Skip LLM calls; test parsing and layout only")
     ap.add_argument("--no-rag", action="store_true", help="Use keyword retrieval instead of ChromaDB")
     ap.add_argument("--embedding", choices=["auto", "openai", "local"], default="auto")
@@ -39,6 +38,11 @@ def main() -> int:
     ext = Path(args.out).suffix.lower()
     if ext not in WRITERS:
         ap.error("--out must end with .rtf, .docx or .pdf")
+
+    try:
+        llm = LLM(args.model, args.dry_run)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     sap = read_sap(args.sap)
     tables = [t for f in args.tables for t in read_tables(f)]
@@ -58,7 +62,7 @@ def main() -> int:
         for name, count in store.describe():
             print(f"Chroma collection {name}: {count} items")
 
-    blocks, warnings = build_report(load_template(args.template), sap, tables, LLM(args.model, args.dry_run), store)
+    blocks, warnings = build_report(load_template(args.template), sap, tables, llm, store)
     WRITERS[ext](blocks, args.out)
 
     for w in study_warnings + warnings:
